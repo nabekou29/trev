@@ -1,5 +1,6 @@
 //! Image preview provider — ratatui-image.
 
+use std::ffi::OsString;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -44,25 +45,44 @@ impl ImagePreviewProvider {
     }
 }
 
+/// Environment variables that mark a terminal as managed by herdr.
+///
+/// The herdr TUI sets `HERDR_ENV` in its panes. herdr-core, which runs the
+/// terminals of the Herdr desktop app, sets only `HC_TERMINAL_ID`.
+const HERDR_ENV_VARS: &[&str] = &["HERDR_ENV", "HC_TERMINAL_ID"];
+
 /// Correct the graphics protocol detected by `Picker` when running inside herdr.
 ///
-/// A herdr pane inherits the outer terminal's environment variables, and
+/// Detection fails for a different reason in each herdr variant.
+///
+/// In the herdr TUI, a pane inherits the outer terminal's environment variables, and
 /// ratatui-image skips the Kitty and Sixel capability queries whenever
 /// `WEZTERM_EXECUTABLE` (or `KONSOLE_VERSION`) is set, falling back to the
 /// iTerm2 protocol based on `TERM_PROGRAM`. The protocol then matches the outer
 /// terminal rather than the herdr pane that actually draws the output, and
 /// iTerm2 image payloads leave the preview empty there.
 ///
-/// herdr's own emulator answers the Kitty capability query and reports its cell
-/// size, so Kitty is the protocol to use inside a pane.
+/// In the Herdr desktop app, herdr-core answers the status query that ends
+/// ratatui-image's detection by itself, while the Kitty reply comes from the
+/// app. Up to herdr-core 0.1.23 the Kitty reply arrives after detection has
+/// ended, which leaves halfblocks selected.
+///
+/// Both variants draw Kitty graphics and report their cell size, so Kitty is the
+/// protocol to use. The variables do not tell which client displays a herdr-core
+/// terminal: one attached from a terminal without Kitty support gets Kitty too.
 pub fn correct_protocol_in_herdr(picker: &mut Picker) {
-    let in_herdr = std::env::var_os("HERDR_ENV").is_some_and(|v| !v.is_empty());
+    let in_herdr = is_in_herdr(|name| std::env::var_os(name));
     let cell_size_known =
         picker.capabilities().iter().any(|c| matches!(*c, Capability::CellSize(Some(_))));
     let resolved = resolve_protocol(picker.protocol_type(), cell_size_known, in_herdr);
     if resolved != picker.protocol_type() {
         picker.set_protocol_type(resolved);
     }
+}
+
+/// Whether any of [`HERDR_ENV_VARS`] is set to a non-empty value.
+fn is_in_herdr(env: impl Fn(&str) -> Option<OsString>) -> bool {
+    HERDR_ENV_VARS.iter().any(|name| env(name).is_some_and(|v| !v.is_empty()))
 }
 
 /// Decide the protocol to render with.
@@ -231,6 +251,19 @@ mod tests {
     }
 
     // --- protocol correction tests ---
+
+    #[rstest]
+    #[case::herdr_tui(&[("HERDR_ENV", "1")], true)]
+    #[case::herdr_core(&[("HC_TERMINAL_ID", "t5")], true)]
+    #[case::both(&[("HERDR_ENV", "1"), ("HC_TERMINAL_ID", "t5")], true)]
+    #[case::empty_values(&[("HERDR_ENV", ""), ("HC_TERMINAL_ID", "")], false)]
+    #[case::unrelated(&[("TERM_PROGRAM", "ghostty")], false)]
+    fn is_in_herdr_cases(#[case] vars: &[(&str, &str)], #[case] expected: bool) {
+        let env = |name: &str| {
+            vars.iter().find(|(key, _)| *key == name).map(|(_, value)| OsString::from(value))
+        };
+        assert_that!(is_in_herdr(env), eq(expected));
+    }
 
     #[rstest]
     #[case(ProtocolType::Iterm2, true, true, ProtocolType::Kitty)]
