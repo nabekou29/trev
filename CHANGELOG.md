@@ -1,4 +1,11 @@
 
+## [0.1.14] - 2026-12-13
+
+### Bug Fixes
+
+- Use Kitty graphics protocol in the Herdr desktop app (#22)
+
+
 ## [0.1.13] - 2026-11-01
 
 ### Bug Fixes
